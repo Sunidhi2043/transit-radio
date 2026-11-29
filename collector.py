@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 
 import psycopg
 import requests
@@ -55,15 +56,21 @@ def fetch_transit():
 
 
 def fetch_weather():
-    # Weather is a bonus: if it fails, we still keep the transit reading.
-    try:
-        resp = requests.get(WEATHER_URL, timeout=15)
-        resp.raise_for_status()
-        current = resp.json()["current"]
-        return current["temperature_2m"], current["precipitation"]
-    except Exception as err:
-        print("weather fetch failed:", err)
-        return None, None
+    # Weather is a bonus: if every attempt fails, we still keep the transit reading.
+    for attempt, wait in enumerate([0, 10, 30], start=1):
+        if wait:
+            time.sleep(wait)
+        try:
+            resp = requests.get(WEATHER_URL, headers=HEADERS, timeout=15)
+            if resp.status_code == 429:
+                print(f"weather rate limited (attempt {attempt} of 3)")
+                continue
+            resp.raise_for_status()
+            current = resp.json()["current"]
+            return current["temperature_2m"], current["precipitation"]
+        except Exception as err:
+            print(f"weather fetch failed (attempt {attempt} of 3): {err}")
+    return None, None
 
 
 def main():
