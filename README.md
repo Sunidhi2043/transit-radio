@@ -1,61 +1,104 @@
-Transit Radio
+# Transit Radio
 
-Berlin's trains and buses, as sound.
+Berlin's trains and buses, as sound, plus a dashboard that asks whether delays follow the weather.
 
-Live demo: https://transit-radio.onrender.com/ (click Start listening)
+**Live radio:** https://transit-radio.onrender.com/ (click *Start listening*)
+**Live dashboard:** https://berlin-transit-delays.streamlit.app/
 
-The demo runs on a free tier that sleeps when idle, so the first visit can take up to a minute while it wakes up and fetches fresh data.
+> Both run on free tiers that sleep when idle, so the first visit can take up to a minute while they wake up.
 
-<!-- Add a 20-second screen recording or GIF here, with sound if you can host a video: ![demo](demo.gif) -->
-What it does
+<!-- Add a 20-second screen recording or GIF of the radio here:
+![demo](demo.gif)
+-->
 
-Every 30 seconds, a small backend downloads Berlin-Brandenburg's live public transit feed (about 7.7 MB of GTFS-Realtime data, roughly 7,900 active trips), boils it down to a few statistics, and serves them as JSON. A web page polls those numbers and turns them into sound in real time using the browser's Web Audio API.
+## What it does
 
-A calm network sounds calm. When delays pile up, the music gets brighter, then uneasy.
+The project has two parts that share one data source, the live GTFS-Realtime feed of Berlin-Brandenburg's public transit (VBB, about 7.7 MB per download, roughly 7,900 active trips).
 
-Network signal	What you hear / see
-Number of active trips	Note rate: a busier network plays faster (scaled to the range seen during the session)
-90th percentile delay	How open the drone's low-pass filter is: more delay, harsher and brighter tone
-Share of trips more than 5 minutes late	One drone voice drifts out of tune, wrong notes creep into the melody, and the background shifts from blue toward red
+1. **Radio.** A FastAPI service downloads the feed every 30 seconds, boils it down to a few statistics, and a Web Audio synth in the browser turns them into sound. A calm network sounds calm. When delays pile up, the music gets brighter and then uneasy, and the background shifts from blue toward red.
+2. **Data pipeline and dashboard.** A collector stores one snapshot of the network, plus the current Berlin weather, in a Postgres database about every 15 minutes. A Streamlit dashboard reads that table and charts delays by hour of day, over time, by temperature, and with versus without precipitation.
 
-The page also shows the raw numbers and how many seconds ago the data was fetched.
+## How it works
 
-How it works
-VBB GTFS-Realtime feed  -->  FastAPI poller (every 30 s)  -->  /snapshot (JSON)  -->  Web Audio synth in the browser
-server.py: FastAPI app. A background task fetches and parses the protobuf feed, computes active trips, average delay, 90th percentile delay and the share of badly late trips, and keeps the latest snapshot in memory. It also serves the page.
-index.html: single self-contained page. Polls /snapshot every 5 seconds and drives the synth (a drone of detuned oscillators through a low-pass filter, plus plucked notes from a pentatonic scale, with a feedback delay for atmosphere).
-fetch.py: standalone script for checking that the feed is reachable and parsing correctly.
-Design decisions
-Percentile instead of maximum. The raw maximum delay in the feed was over 90 minutes (a single stuck trip), which would dominate any sound mapping. The 90th percentile reflects the network as a whole.
-Never overwrite good data with bad. The feed occasionally returns empty or partial responses. The server rejects those, keeps the last good snapshot, and logs the status and size of every response. The page shows the snapshot's age so stale data is visible.
-Adaptive tempo range. The number of active trips varies between feed responses, so tempo is scaled to the range seen during the session instead of hard-coded limits.
-Custom User-Agent. The feed's server returns 403 to the default Python requests User-Agent, so the poller identifies itself.
-Run it locally
+```
+Radio:      VBB feed  ->  FastAPI poller (30 s)  ->  /snapshot (JSON)  ->  Web Audio synth
+
+Pipeline:   cron-job.org (every 15 min)
+              -> GitHub API triggers a GitHub Actions workflow
+              -> collector.py: VBB feed + Open-Meteo weather
+              -> Neon (serverless Postgres)
+              -> Streamlit dashboard (read-only database login)
+```
+
+| File | Purpose |
+|---|---|
+| `server.py`, `index.html` | The radio: API service and browser synth |
+| `collector.py` | Fetches one snapshot (delay statistics and weather) and inserts a row |
+| `setup_db.py` | Creates the `snapshots` table and runs a write/read test |
+| `backfill_weather.py` | Fills in weather for rows where the weather call failed |
+| `dashboard/app.py` | The Streamlit dashboard |
+| `test_readonly.py` | Checks that the dashboard's database login can read but not write |
+| `.github/workflows/collect.yml` | The collection workflow |
+
+### Metrics
+
+- **Active trips:** trip updates in the feed at that moment
+- **Average delay** and **90th percentile delay:** from the first arrival delay of each trip, in seconds
+- **Share late:** the percentage of trips more than 5 minutes late
+
+### Design decisions
+
+- **Percentile instead of maximum.** One stuck trip was over 90 minutes late and would dominate any metric built on the maximum. The 90th percentile reflects the network as a whole.
+- **Never overwrite good data with bad.** The feed occasionally returns empty or partial responses. Both the radio and the collector reject those, and the radio keeps the last good snapshot and shows its age. The dashboard also excludes readings with less than half the typical number of trips and says how many it dropped.
+- **Measured the scheduler, then replaced it.** GitHub's built-in schedule produced only 5 runs in about two days instead of roughly 190, with gaps of up to 18 hours. An external timer (cron-job.org) now triggers the workflow through GitHub's API every 15 minutes, and the built-in schedule remains as a backup.
+- **Custom User-Agent.** The feed's server returns 403 to the default Python `requests` User-Agent, so the clients identify themselves.
+- **Weather is optional, and recoverable.** The weather API can rate limit shared cloud IPs. The collector retries and then stores the transit data anyway, and `backfill_weather.py` fills gaps later from the hourly history.
+- **Least privilege.** The public dashboard connects with a Postgres login that has `SELECT` on one table. `test_readonly.py` confirms that writes are refused.
+
+## Running it locally
 
 Requires Python 3.9+.
 
-bash
+```bash
 git clone https://github.com/Sunidhi2043/transit-radio.git
 cd transit-radio
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
+```
+
+**Radio:**
+
+```bash
 python -m pip install -r requirements.txt
 python -m uvicorn server:app --reload
+```
 
-Open http://127.0.0.1:8000/ and click Start listening (browsers block audio until you interact with the page).
+Open http://127.0.0.1:8000/ and click *Start listening*.
 
-Optional: put TRANSIT_FEED_URL in a .env file to use a different GTFS-Realtime trip-updates feed. The default is the VBB feed.
+**Collector and dashboard** need a Postgres database (a free Neon project works). Put its connection string in a `.env` file:
 
-Deploy
+```
+DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require
+```
 
-Deployed on Render as a Python web service:
+```bash
+python -m pip install -r requirements-collector.txt
+python setup_db.py          # creates the table
+python collector.py         # stores one snapshot
 
-Build command: pip install -r requirements.txt
-Start command: uvicorn server:app --host 0.0.0.0 --port $PORT
-Limitations and ideas
-The VBB feed contains trip updates but no vehicle positions, so the sound reflects delays and trip counts, not geography.
-Snapshots are held in memory only. A next step is storing them over time so the page can replay "yesterday's rush hour" in 30 seconds.
-Streaming the audio from the server (for example through Icecast) would let it run as a true always-on radio station.
-Data
+python -m pip install -r dashboard/requirements.txt
+python -m streamlit run dashboard/app.py
+```
 
-Realtime data: Verkehrsverbund Berlin-Brandenburg (VBB), licensed under CC BY 4.0.
+## Limitations and next steps
+
+- The data collection started on 29 November 2026, so early charts rest on few readings. Bars show the number of readings (`n`), and small-`n` bars should not be trusted.
+- The rain versus dry comparison does not yet control for time of day, which affects delays too. With more data, the fix is to compare readings within the same hour of day.
+- The VBB feed has trip updates but no vehicle positions, so the analysis covers delays and trip counts, not geography.
+- The Open-Meteo precipitation value may include snow, and the dashboard currently labels it "Rain".
+- Ideas: replay "yesterday's rush hour" on the radio from stored snapshots, and stream the audio from a server so it runs as an always-on station.
+
+## Data
+
+Transit data: Verkehrsverbund Berlin-Brandenburg (VBB), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Weather data: [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
