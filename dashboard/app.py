@@ -59,11 +59,16 @@ st.caption(
     "Times are Berlin local time."
 )
 
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Snapshots used", len(df), help=f"{dropped} partial snapshots excluded")
 c2.metric("Average delay", f"{df['avg_delay'].mean():.1f} s")
 c3.metric("Trips over 5 min late", f"{df['pct_late'].mean():.1f} %")
 c4.metric("Data since", df["taken_at"].min().strftime("%d %b %Y"))
+c5.metric(
+    "Latest snapshot",
+    df["taken_at"].max().strftime("%d %b, %H:%M"),
+    help="Berlin local time. The page refreshes its data every 5 minutes.",
+)
 
 st.caption(
     "Early results: charts sharpen as data accumulates. "
